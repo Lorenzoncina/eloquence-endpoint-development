@@ -41,3 +41,23 @@ services:
             - driver: nvidia
               #device_ids: ['3']
               capabilities: [gpu]
+
+  ui:
+    build:
+      context: ./ui
+      dockerfile: Dockerfile
+    image: meusli-asr-ui:latest
+
+    volumes:
+      # Test audio files listed in the dropdown (read-only)
+      - ./test_audio:/test_audio:ro
+
+    ports:
+      - "7860:7860"
+
+    environment:
+      # 'whisper' is the service name of the API above (same compose network)
+      - API_URL=http://whisper:8080/v1/transcribe
+      - TEST_AUDIO_DIR=/test_audio
+
+    restart: unless-stopped
