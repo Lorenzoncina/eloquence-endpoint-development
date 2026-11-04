@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: eloquence-endpoint:latest 
+    image: meusli-inference-endpoint:latest 
     
     volumes:
       # --- 1. Mount local code for live-reloading ---
