@@ -36,6 +36,16 @@ except ImportError as e:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# --- Generation budget ---
+# The token budget scales with the audio length instead of a fixed 256:
+#   max_new_tokens = TOKENS_PER_SEC * duration + TOKENS_MARGIN
+# Speech is ~5-8 EuroLLM tokens/s depending on the language, so 10 tokens/s leaves
+# headroom for a full transcript while cutting runaway generation on short clips.
+SAMPLE_RATE = 16000          # whisper.load_audio resamples to 16 kHz
+MAX_AUDIO_SEC = 30           # whisper.pad_or_trim keeps only the first 30 s
+TOKENS_PER_SEC = float(os.getenv("TOKENS_PER_SEC", "10"))
+TOKENS_MARGIN = int(os.getenv("TOKENS_MARGIN", "20"))
+
 # --- Lifespan: Load Model ---
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -144,7 +154,12 @@ async def create_transcription(
 
         # 3. Audio Encoding (Using the temp file)
         audio_raw = whisper.load_audio(temp_filename)
+        audio_sec = len(audio_raw) / SAMPLE_RATE   # real duration, measured before padding
+        if audio_sec > MAX_AUDIO_SEC:
+            logger.warning(f"[{key}] audio is {audio_sec:.1f}s: only the first "
+                           f"{MAX_AUDIO_SEC}s are transcribed, the rest is discarded")
         audio_raw = whisper.pad_or_trim(audio_raw)
+        max_new_tokens = int(TOKENS_PER_SEC * min(audio_sec, MAX_AUDIO_SEC)) + TOKENS_MARGIN
         mel_size = request.app.state.dataset_config.get("mel_size", 128)
         audio_mel = (
             whisper.log_mel_spectrogram(audio_raw, n_mels=mel_size)
@@ -171,7 +186,7 @@ async def create_transcription(
             attention_mask = torch.ones(combined_embeds.size()[:-1], dtype=torch.long).to(device)
 
             generation_config = GenerationConfig(
-                max_new_tokens=256,
+                max_new_tokens=max_new_tokens,   # was a fixed 256
                 min_new_tokens=1,
                 num_beams=1,
                 do_sample=False,
@@ -188,6 +203,11 @@ async def create_transcription(
             )
 
             raw_transcription = tokenizer.decode(generated_ids[0], skip_special_tokens=True).strip()
+
+            n_new = generated_ids.shape[1]   # generate(inputs_embeds=...) returns only new tokens
+            hit_budget = n_new >= max_new_tokens
+            logger.info(f"[{key}] audio={audio_sec:.1f}s new_tokens={n_new}/{max_new_tokens}"
+                        + (" (budget reached, no EOS)" if hit_budget else ""))
             
             # Post-Processing
             if '♀' in raw_transcription:
